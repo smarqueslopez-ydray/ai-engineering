@@ -5,11 +5,15 @@ Flujo de una estimación:
     2. build_system_prompt() las inyecta en el system prompt, junto con las
        instrucciones, las reglas y el formato de salida (arquitectura CAG).
     3. generate_estimation() envía el system prompt y la transcripción al LLM y
-       devuelve la estimación con sus metadatos.
+       devuelve la estimación con sus metadatos (la usa el endpoint FastAPI).
+    4. stream_estimation() hace la misma llamada en streaming y
+       entrega la estimación fragmento a fragmento (la usa Streamlit).
 
 De momento solo se usa OpenAI (Chat Completions). El SDK de Anthropic está
 instalado para añadirlo como segundo proveedor en la Sesión 3 (wrappers).
 """
+
+from collections.abc import Iterator
 
 from openai import OpenAI
 
@@ -148,3 +152,51 @@ async def generate_estimation(transcription: str) -> dict:
             "output_tokens": response.usage.completion_tokens,
         },
     }
+
+
+def stream_estimation(transcription: str) -> Iterator[str]:
+    """Genera la estimación en streaming, fragmento a fragmento.
+
+    Hace la misma llamada que generate_estimation() (mismo system prompt,
+    modelo y límite de salida), pero con stream=True: el modelo devuelve la
+    respuesta en fragmentos (chunks) a medida que la genera, en vez de
+    esperar a tenerla completa. La usa la interfaz de Streamlit con
+    st.write_stream para mostrar la estimación mientras se escribe.
+
+    Args:
+        transcription: Transcripción de la reunión con el cliente.
+
+    Yields:
+        Cada fragmento de texto de la estimación, en Markdown, en el orden
+        en que llega.
+
+    Raises:
+        openai.APIError: Si la llamada a OpenAI falla (API key inválida,
+            límite superado, modelo inexistente...). Se propaga a quien llama.
+
+    Note:
+        Es una función normal (no async) porque la consume Streamlit, que no
+        usa await, y el cliente OpenAI es síncrono.
+    """
+    system_prompt = build_system_prompt()
+
+    stream = client.chat.completions.create(
+        model=settings.LLM_MODEL,
+        # Límite de salida. La lectura 5 recomienda 2.000-4.000 tokens para
+        # estimaciones: si es demasiado bajo, la respuesta se corta.
+        max_tokens=3000,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": transcription},
+        ],
+        # Activa el streaming: la llamada devuelve los fragmentos según llegan.
+        stream=True,
+    )
+
+    for chunk in stream:
+        # Cada fragmento trae un trozo de texto en delta.content. El primero y
+        # el último pueden venir vacíos (None), así que solo se entregan los que
+        # tienen texto.
+        content = chunk.choices[0].delta.content
+        if content:
+            yield content

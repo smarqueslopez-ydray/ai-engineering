@@ -1,18 +1,20 @@
 """Interfaz de chat del estimador CAG con Streamlit (ejercicio de la Sesión 3).
 
 Permite pegar la transcripción de una reunión y ver la estimación generada por
-el LLM sin usar curl, Postman ni Swagger.
+el LLM, escribiéndose en tiempo real, sin usar curl, Postman ni Swagger.
 
 Flujo de cada mensaje:
     1. El usuario pega una transcripción en la caja del chat.
     2. Se guarda en el historial y se muestra en pantalla.
-    3. Se llama al modelo con el mismo system prompt que el endpoint CAG
-       (build_system_prompt) y solo esa transcripción (single-turn).
-    4. La estimación se muestra en Markdown y se guarda en el historial.
+    3. stream_estimation() llama al modelo con el mismo system prompt que el
+       endpoint CAG y solo esa transcripción (single-turn), en streaming.
+    4. st.write_stream muestra la estimación fragmento a fragmento y, al
+       terminar, el texto completo se guarda en el historial.
 
-Reutiliza la lógica de app/services/llm_service.py: el system prompt, el
-cliente de OpenAI y la configuración. La API key sale del .env (nunca del
-código), así que hay que ejecutarlo desde la carpeta estimador-cag/:
+Reutiliza la lógica de app/services/llm_service.py: stream_estimation() usa el
+mismo system prompt, cliente, modelo y límite de salida que el endpoint. La
+API key sale del .env (nunca del código), así que hay que ejecutarlo desde la
+carpeta estimador-cag/:
     uv run streamlit run streamlit_app.py
 
 Note:
@@ -23,12 +25,7 @@ Note:
 
 import streamlit as st
 
-from app.services.llm_service import build_system_prompt, client, settings
-
-# --- Contexto CAG ----------------------------------------------------------------
-# El mismo system prompt que usa el endpoint POST /api/v1/estimate: instrucciones,
-# estimaciones de referencia, reglas y formato de salida.
-system_prompt = build_system_prompt()
+from app.services.llm_service import stream_estimation
 
 # --- Página ----------------------------------------------------------------------
 # set_page_config tiene que ser la primera llamada a Streamlit del script.
@@ -58,22 +55,16 @@ if transcription := st.chat_input("Escribe tu transcripción"):
     with st.chat_message("user"):
         st.markdown(transcription)
 
-    # Nivel 1: se espera la respuesta completa (sin streaming todavía).
+    # Nivel 2: la estimación se muestra en streaming, mientras el modelo la escribe.
     with st.chat_message("assistant"):
-        # Single-turn, igual que el endpoint: al modelo solo llegan el system
-        # prompt y la última transcripción, no todo el historial de la pantalla.
-        response = client.chat.completions.create(
-            model=settings.LLM_MODEL,
-            # Mismo límite de salida que el endpoint: si es bajo, la respuesta se corta.
-            max_tokens=3000,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": transcription},
-            ],
-        )
-        estimation = response.choices[0].message.content
-        # st.markdown pinta las tablas y los títulos de la estimación.
-        st.markdown(estimation)
+        # stream_estimation() hace la llamada single-turn, igual que el endpoint:
+        # al modelo solo llegan el system prompt y la última transcripción, no
+        # todo el historial de la pantalla. Devuelve un generador de fragmentos.
+        stream = stream_estimation(transcription)
+        # st.write_stream pinta cada fragmento según llega (en Markdown, con
+        # tablas y títulos) y, al terminar, devuelve el texto completo.
+        estimation = st.write_stream(stream)
 
-    # Se guarda el texto (no el objeto de la respuesta) para volver a pintarlo.
+    # Se guarda el texto completo, no el generador: el generador ya se ha
+    # consumido y no se podría volver a pintar en la siguiente re-ejecución.
     st.session_state.messages.append({"role": "assistant", "content": estimation})
