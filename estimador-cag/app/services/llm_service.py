@@ -40,7 +40,7 @@ def format_examples(examples: list[dict[str, str]]) -> str:
     """
     parts = []
     for number, example in enumerate(examples, start=1):
-        parts.append(f"===== ESTIMACIÓN DE REFERENCIA {number} =====")
+        parts.append(f"===== ESTIMACIÓN DE REFERENCIA {number} =====\n")
         parts.append(f"Resumen de la reunión: {example['meeting_summary']}")
         parts.append(example["estimation"])
     parts.append("===== FIN DE ESTIMACIONES DE REFERENCIA =====")
