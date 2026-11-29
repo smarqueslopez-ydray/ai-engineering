@@ -11,10 +11,15 @@ Flujo de cada mensaje:
     4. st.write_stream muestra la estimación fragmento a fragmento y, al
        terminar, el texto completo se guarda en el historial.
 
+Panel lateral (nivel 3): muestra el contexto CAG que usa el modelo, en solo
+lectura: el system prompt activo y las estimaciones de referencia (resumen de
+la reunión y estimación de cada ejemplo).
+
 Reutiliza la lógica de app/services/llm_service.py: stream_estimation() usa el
-mismo system prompt, cliente, modelo y límite de salida que el endpoint. La
-API key sale del .env (nunca del código), así que hay que ejecutarlo desde la
-carpeta estimador-cag/:
+mismo system prompt, cliente, modelo y límite de salida que el endpoint, y el
+panel muestra ese mismo system prompt (build_system_prompt) y los ejemplos de
+app/context/examples.py. La API key sale del .env (nunca del código), así que
+hay que ejecutarlo desde la carpeta estimador-cag/:
     uv run streamlit run streamlit_app.py
 
 Note:
@@ -25,7 +30,8 @@ Note:
 
 import streamlit as st
 
-from app.services.llm_service import stream_estimation
+from app.context.examples import ESTIMATION_EXAMPLES
+from app.services.llm_service import build_system_prompt, stream_estimation
 
 # --- Página ----------------------------------------------------------------------
 # set_page_config tiene que ser la primera llamada a Streamlit del script.
@@ -34,6 +40,26 @@ st.title("Estimador CAG")
 st.caption(
     "Estimación de proyectos de software a partir de transcripciones de reuniones, con arquitectura CAG"
 )
+
+# --- Panel lateral: contexto CAG (nivel 3) -------------------------------------
+# Muestra, en solo lectura, la información que recibe el modelo en cada llamada.
+# Cada bloque va en un desplegable cerrado para que el panel no sea eterno.
+with st.sidebar:
+    # El system prompt activo: el mismo que usan el endpoint y el chat. Ya
+    # incluye los ejemplos de abajo, porque es lo que se envía al modelo.
+    with st.expander(label="System Prompt", expanded=False):
+        system_prompt = build_system_prompt()
+        # Se pinta en Markdown por legibilidad; no se puede editar.
+        st.markdown(system_prompt)
+
+    # El contexto estático inyectado: cada estimación de referencia con las dos
+    # partes que format_examples() mete en el prompt. El título sale de la
+    # numeración, así que examples.py no necesita cambios.
+    for number, example in enumerate(ESTIMATION_EXAMPLES, start=1):
+        with st.expander(label=f"Ejemplo {number}", expanded=False):
+            st.markdown("**Resumen de la reunión**")
+            st.caption(example["meeting_summary"])
+            st.markdown(example["estimation"])
 
 # --- Historial de la conversación ----------------------------------------------
 # Se crea solo la primera vez: si se creara en cada re-ejecución, se borraría.
