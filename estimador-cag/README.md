@@ -1,10 +1,10 @@
 # Estimador CAG
 
-Servicio **FastAPI** que recibe la **transcripción de una reunión con un cliente** y devuelve una **estimación de un proyecto de software** generada por un LLM.
+Servicio **FastAPI** que recibe la **transcripción de una reunión con un cliente** y devuelve una **estimación de un proyecto de software** generada por un LLM. Incluye una **interfaz de chat con Streamlit** que muestra la estimación mientras se escribe (*streaming*).
 
 Usa arquitectura **CAG (Cache Augmented Generation)**: unos pocos ejemplos de estimaciones previas se inyectan directamente en el prompt de cada llamada. No hay base de datos, ni *retrieval*, ni persistencia.
 
-> Proyecto 1 del Máster AI Engineering (LIDR), Sesión 2: *Scaffolding del proyecto FastAPI*. Este README crece con cada paso del ejercicio.
+> Proyecto 1 del Máster AI Engineering (LIDR). Sesión 2: *Scaffolding del proyecto FastAPI*. Sesión 3: *Wrapper de interfaz conversacional* (Streamlit). Este README crece con cada ejercicio.
 
 ## Estado
 
@@ -18,13 +18,21 @@ Usa arquitectura **CAG (Cache Augmented Generation)**: unos pocos ejemplos de es
 | 6 | Aplicación FastAPI (`/health`, Swagger) | ✅ |
 | 7 | Verificación | ✅ |
 
+**Sesión 3 · Interfaz conversacional con Streamlit**
+
+| Nivel | Qué | Estado |
+|---|---|---|
+| 1 | Chat con historial y el mismo *system prompt* que el endpoint | ✅ |
+| 2 | Respuesta en *streaming* (token a token) | ✅ |
+| 3 | Panel lateral con el contexto CAG y métricas (opcional) | — |
+
 ## Puesta en marcha
 
 ### Requisitos
 
 - Python **3.11+** (el proyecto fija 3.11 en `.python-version`)
 - [uv](https://docs.astral.sh/uv/) como gestor de paquetes
-- Una API key de **Anthropic** u **OpenAI**
+- Una API key de **OpenAI**: de momento es el único proveedor implementado (Anthropic llegará con el wrapper)
 
 ### Instalación
 
@@ -48,7 +56,7 @@ uv sync
 | `APP_ENV` | Entorno de ejecución | `development` |
 | `LOG_LEVEL` | Nivel de logging | `DEBUG` |
 
-La configuración se carga con Pydantic Settings (`app/config.py`) y se lee **una sola vez**, gracias a `@lru_cache`. **Si cambias el `.env`, reinicia el servidor**, porque `--reload` no basta.
+La configuración se carga con Pydantic Settings (`app/config.py`) y se lee **una sola vez**, gracias a `@lru_cache`. **Si cambias el `.env`, reinicia el servidor** (uvicorn o Streamlit), porque ni `--reload` ni el *Rerun* de Streamlit lo vuelven a leer.
 
 #### Comprobar la configuración
 
@@ -92,6 +100,19 @@ curl -X POST http://127.0.0.1:8000/api/v1/estimate \
 
 > En **PowerShell** este `curl` no funciona tal cual (las `\` y las comillas son de bash). En Windows lo más cómodo es Swagger (`/docs`) o Git Bash.
 
+### Interfaz de chat (Streamlit)
+
+Desde la carpeta `estimador-cag/` (por el `.env` y para que se encuentre el paquete `app`):
+
+```bash
+uv run streamlit run streamlit_app.py
+```
+
+Se abre en el navegador en **http://localhost:8501**. Pega una transcripción en la caja del chat: la estimación aparece escribiéndose en tiempo real. La conversación se mantiene en pantalla mientras dure la sesión del navegador. Para pararla, `Ctrl+C` en la terminal.
+
+- **No necesita el servidor FastAPI:** Streamlit llama al modelo directamente, reutilizando el servicio (`stream_estimation()` en `app/services/llm_service.py`).
+- **La primera vez**, Streamlit pide un correo en la terminal: es opcional, pulsa Enter.
+
 ## Arquitectura
 
 ```
@@ -104,9 +125,10 @@ estimador-cag/
 │   ├── schemas/
 │   │   └── estimation.py    # Contratos de request y response (Pydantic)
 │   ├── services/
-│   │   └── llm_service.py   # Lógica de negocio: prompt + llamada al LLM
+│   │   └── llm_service.py   # Lógica de negocio: prompt + llamada al LLM (normal y en streaming)
 │   └── context/
 │       └── examples.py      # Ejemplos de estimaciones (contexto CAG)
+├── streamlit_app.py         # Interfaz de chat con Streamlit (Sesión 3)
 ├── .env                     # Tus valores y keys (local, NO se sube)
 ├── .env.example             # Variables necesarias, con valores de ejemplo
 ├── .gitignore               # Excluye .env, .venv/ y __pycache__/
@@ -122,10 +144,11 @@ Cada capa tiene una sola responsabilidad:
 |---|---|
 | `routers/` | Recibir la petición HTTP, validarla, delegar en el servicio y devolver la respuesta. No construye prompts ni llama al LLM |
 | `schemas/` | Contratos de datos de la API: qué se recibe y qué se devuelve. Validan la entrada y documentan Swagger |
-| `services/` | Construir el prompt con el contexto, llamar al proveedor y procesar la respuesta |
+| `services/` | Construir el prompt con el contexto, llamar al proveedor y procesar la respuesta. Lo comparten la API y la interfaz de chat |
 | `context/` | Datos de referencia que se inyectan en el prompt |
 | `main.py` | Crea la app FastAPI, registra los routers con el prefijo `/api/v1` y define `/health`. Solo "pegamento": sin lógica |
 | `config.py` | Configuración tipada y validada desde el entorno |
+| `streamlit_app.py` | Interfaz de chat: recoge la transcripción, la muestra y pinta la estimación en *streaming*. No construye prompts ni crea clientes: usa el servicio |
 
 ## API
 
@@ -252,7 +275,7 @@ Al añadir o cambiar un ejemplo:
 - **Orden contra el efecto *lost in the middle***: instrucciones al principio, ejemplos en medio y reglas y formato al final. La transcripción va después, como mensaje del usuario.
 - **Tarifas generadas desde `HOURLY_RATES`**: si cambia una tarifa en `examples.py`, el prompt se actualiza solo.
 - **Ejemplos separados por delimitadores** (`===== ESTIMACIÓN DE REFERENCIA N =====`), para que el modelo no los mezcle.
-- **Solo OpenAI, con Chat Completions** (`gpt-4o-mini`), como el ejemplo del material del curso. El SDK de Anthropic está instalado para añadirlo como segundo proveedor en la Sesión 3.
+- **Solo OpenAI, con Chat Completions** (`gpt-4o-mini`), como el ejemplo del material del curso. El SDK de Anthropic está instalado para añadirlo como segundo proveedor con el wrapper.
 - **`max_tokens=3000`**: límite de salida explícito, para que una estimación larga no se corte y no depender del valor por defecto del proveedor.
 - **`model` devuelve el *snapshot* exacto** (p. ej. `gpt-4o-mini-2024-07-18`), no el alias: se sabe qué versión generó cada estimación.
 
@@ -261,6 +284,14 @@ Al añadir o cambiar un ejemplo:
 - **Markdown con el mismo formato que la respuesta esperada**: el modelo tiende a imitar el formato que ve en el contexto.
 - **Tarifas fijas y totales precalculados**: el modelo se calibra con precios coherentes y no tiene que hacer cuentas, algo en lo que los LLM no son fiables.
 - **Datos ficticios y anónimos**: no se usan nombres de clientes ni datos reales.
+
+### Interfaz de chat (Sesión 3)
+- **Streamlit reutiliza el servicio**, no el endpoint: importa `stream_estimation()` de `llm_service.py`, como pide el enunciado ("reutilizar la lógica de llamada"). El *system prompt*, el cliente, el modelo y `max_tokens` son los mismos que los de la API, y la key se lee en un solo sitio.
+- **Función de *streaming* aparte** (`stream_estimation()`): es un generador con `stream=True` que entrega el texto de cada fragmento. `generate_estimation()` y el endpoint no cambian.
+- **`st.write_stream`** pinta los fragmentos según llegan y devuelve el texto completo, que es lo que se guarda en el historial (no el generador, que ya se ha consumido).
+- **Historial en `st.session_state`**: Streamlit vuelve a ejecutar el script en cada interacción, y `session_state` sobrevive a esas re-ejecuciones.
+- ***Single-turn***: el historial se **ve** en pantalla, pero al modelo solo llegan el *system prompt* y la última transcripción. Cada estimación es independiente (como en la API) y el coste no crece con la conversación.
+- **API key desde el `.env`** (con `get_settings()`), no con `st.secrets`: una sola fuente de configuración para la API y la interfaz.
 
 ## Seguridad
 
@@ -276,22 +307,26 @@ Al añadir o cambiar un ejemplo:
 | La app no lee el `.env` (se usan los valores por defecto) | La ruta del `.env` es relativa a la carpeta desde la que se arranca | Ejecuta los comandos desde `estimador-cag/` |
 | `ModuleNotFoundError: No module named 'app'` al arrancar uvicorn | Se ha arrancado desde la raíz del repositorio (`ai-engineering/`) | Entra en `estimador-cag/` y vuelve a arrancar |
 | `404 Not Found` en `http://127.0.0.1:8000/` | La API no tiene endpoint en `/` | Usa `/docs`, `/health` o `/api/v1/estimate` |
-| Los cambios en el `.env` no se aplican | La configuración está cacheada con `@lru_cache` | Reinicia el servidor; `--reload` no basta |
+| Los cambios en el `.env` no se aplican | La configuración está cacheada con `@lru_cache` | Reinicia el servidor (uvicorn o Streamlit); `--reload` y el *Rerun* no bastan |
 | `openai.AuthenticationError` (401) | API key inválida, revocada o caducada | Revisa `OPENAI_API_KEY` en el `.env` o crea una key nueva |
 | `openai.RateLimitError` (429) | Límite de peticiones superado o sin crédito | Espera y reintenta, o revisa el saldo de la cuenta |
 | `openai.NotFoundError` (404) | El modelo de `LLM_MODEL` no existe o no tienes acceso | Usa un modelo válido, p. ej. `gpt-4o-mini` |
+| `streamlit run` se queda parado sin abrir nada | La primera vez Streamlit pide un correo en la terminal | Pulsa Enter (es opcional) |
+| Streamlit abre en el puerto 8502 en vez de 8501 | Hay otra instancia de Streamlit abierta | Cierra la otra terminal con `Ctrl+C` |
+| "CONNECTING" arriba a la derecha en Streamlit | Se ha parado el servidor de Streamlit | Vuelve a lanzar `uv run streamlit run streamlit_app.py` |
 
 ## Limitaciones
 
 - **La llamada al LLM es síncrona dentro de una función `async`**, como en el ejemplo del curso: bloquea el servidor mientras espera al modelo. La mejora es usar `AsyncOpenAI` y `await`.
-- **Un solo proveedor (OpenAI).** Elegir proveedor con `LLM_PROVIDER` llegará en la Sesión 3.
+- **Un solo proveedor (OpenAI).** Elegir proveedor con `LLM_PROVIDER` y el *fallback* llegarán con el wrapper de abstracción (directo de la Sesión 3).
 - **Los errores de la API no se gestionan todavía**: se propagan a quien llama.
-- **El modelo puede fallar en las cuentas y no es determinista.** En la verificación, la misma transcripción dio 170 h en una llamada y, en otra, unas filas que sumaban 200 h con un total declarado de 250 h. Los costes por fila eran correctos, pero el total de horas y el porcentaje de gestión no. La mejora prevista es un **postprocesamiento** que recalcule los totales en el código, en vez de fiarse del modelo.
+- **El modelo puede fallar en las cuentas y no es determinista.** En la verificación, la misma transcripción dio 170 h en una llamada y, en otra, unas filas que sumaban 200 h con un total declarado de 250 h. Los costes por fila eran correctos, pero el total de horas y el porcentaje de gestión no. Se repite en la interfaz de chat (29/11): unas veces fallan las horas, otras el coste, y aparecen horas que no son múltiplo de 5 aunque el prompt lo pide. La mejora prevista es un **postprocesamiento** que recalcule los totales en el código, en vez de fiarse del modelo.
+- **Interfaz de chat:** antes del primer fragmento solo se ve el icono del asistente (lo que tarda el modelo en empezar a responder); no hay indicador de "pensando". El historial se pierde al recargar la página, y la interfaz no muestra el modelo, los tokens ni la latencia de cada llamada.
 - **Todo el contexto viaja en cada llamada (CAG).** Con más de unos 10 ejemplos, el rendimiento baja (más coste y menos atención del modelo) y lo adecuado sería pasar a **RAG**, que recupera solo los ejemplos más relevantes para cada transcripción.
 
 ## Convenciones
 
-- **Docstrings en Google style** (`Args:`, `Returns:`, `Raises:`, `Attributes:`), validados por ruff.
+- **Docstrings en Google style** (`Args:`, `Returns:`, `Yields:`, `Raises:`, `Attributes:`, `Note:`), validados por ruff.
 - **Lint y formato con [ruff](https://docs.astral.sh/ruff/)**, configurado en `pyproject.toml`:
 
 ```bash
@@ -308,6 +343,7 @@ uvx ruff format .
 | `pydantic-settings` | Configuración tipada desde variables de entorno |
 | `python-dotenv` | Lectura del archivo `.env`. Ya la traen `pydantic-settings` y `uvicorn[standard]`, pero se declara porque la pide el enunciado |
 | `openai` | SDK de OpenAI, el proveedor que se usa |
-| `anthropic` | SDK de Anthropic. Instalado, pero sin usar hasta la Sesión 3 (segundo proveedor) |
+| `anthropic` | SDK de Anthropic. Instalado, pero todavía sin usar (segundo proveedor, previsto con el wrapper) |
+| `streamlit` | Interfaz de chat (`streamlit_app.py`), Sesión 3 |
 
 Las versiones de `pyproject.toml` son mínimas (`>=`) y `uv.lock` fija las exactas, así que `uv sync` instala siempre las mismas.
