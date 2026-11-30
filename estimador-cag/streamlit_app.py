@@ -12,8 +12,9 @@ Flujo de cada mensaje:
        terminar, el texto completo se guarda en el historial.
 
 Panel lateral (nivel 3): muestra el contexto CAG que usa el modelo, en solo
-lectura: el system prompt activo y las estimaciones de referencia (resumen de
-la reunión y estimación de cada ejemplo).
+lectura (el system prompt activo y las estimaciones de referencia, con el
+resumen de la reunión y la estimación de cada ejemplo), y las métricas de la
+última llamada: modelo, tokens de entrada, tokens de salida y latencia.
 
 Reutiliza la lógica de app/services/llm_service.py: stream_estimation() usa el
 mismo system prompt, cliente, modelo y límite de salida que el endpoint, y el
@@ -27,6 +28,8 @@ Note:
     interacción. Por eso el historial se guarda en st.session_state, que
     sobrevive a esas re-ejecuciones.
 """
+
+import time
 
 import streamlit as st
 
@@ -67,6 +70,11 @@ with st.sidebar:
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
+# Métricas de la última llamada (nivel 3). Empieza en None: todavía no hay
+# ninguna estimación. Se sustituye entera tras cada llamada.
+if "last_metrics" not in st.session_state:
+    st.session_state.last_metrics = None
+
 # Pinta los mensajes anteriores, cada uno con el avatar de su rol.
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
@@ -93,8 +101,39 @@ if transcription := st.chat_input("Escribe tu transcripción"):
         stream = stream_estimation(transcription, metrics)
         # st.write_stream pinta cada fragmento según llega (en Markdown, con
         # tablas y títulos) y, al terminar, devuelve el texto completo.
+        # El tiempo se mide alrededor de st.write_stream porque la llamada a
+        # OpenAI se hace al pedir el primer fragmento (es un generador): incluye
+        # la espera al modelo y toda la generación.
+        start = time.perf_counter()
         estimation = st.write_stream(stream)
+        end = time.perf_counter()
+        metrics["latency_ms"] = round((end - start) * 1000, 1)
 
     # Se guarda el texto completo, no el generador: el generador ya se ha
     # consumido y no se podría volver a pintar en la siguiente re-ejecución.
     st.session_state.messages.append({"role": "assistant", "content": estimation})
+    # Las métricas van aparte, en session_state, para que sobrevivan a las
+    # re-ejecuciones y no ensucien los mensajes (que tienen la forma de la API).
+    st.session_state.last_metrics = metrics
+
+# --- Panel lateral: métricas de la última llamada (nivel 3) --------------------
+# Va al final del script a propósito: así se pinta después de procesar el mensaje
+# nuevo y muestra las métricas de la llamada que acaba de terminar, no las de la
+# anterior. Se vuelve a abrir st.sidebar y lo de aquí se añade al panel.
+with st.sidebar, st.expander(label="Métricas", expanded=True):
+    if not st.session_state.last_metrics:
+        # Antes de la primera estimación (last_metrics es None) no hay datos.
+        st.caption("Aparecerán al generar la primera estimación.")
+    else:
+        st.metric(label="Modelo", value=st.session_state.last_metrics["model"])
+        st.metric(
+            label="Tokens de entrada",
+            value=st.session_state.last_metrics["input_tokens"],
+        )
+        st.metric(
+            label="Tokens de salida",
+            value=st.session_state.last_metrics["output_tokens"],
+        )
+        st.metric(
+            label="Latencia (ms)", value=st.session_state.last_metrics["latency_ms"]
+        )
