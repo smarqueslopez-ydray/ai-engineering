@@ -86,7 +86,11 @@ if transcription := st.chat_input("Escribe tu transcripción"):
         # stream_estimation() hace la llamada single-turn, igual que el endpoint:
         # al modelo solo llegan el system prompt y la última transcripción, no
         # todo el historial de la pantalla. Devuelve un generador de fragmentos.
-        stream = stream_estimation(transcription)
+        # Nivel 3: metrics se pasa vacío y stream_estimation() lo rellena con el
+        # modelo y los tokens cuando llega el último fragmento, así que solo
+        # tiene datos después de st.write_stream (cuando el stream termina).
+        metrics = {}
+        stream = stream_estimation(transcription, metrics)
         # st.write_stream pinta cada fragmento según llega (en Markdown, con
         # tablas y títulos) y, al terminar, devuelve el texto completo.
         estimation = st.write_stream(stream)

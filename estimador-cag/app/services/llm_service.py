@@ -6,11 +6,12 @@ Flujo de una estimación:
        instrucciones, las reglas y el formato de salida (arquitectura CAG).
     3. generate_estimation() envía el system prompt y la transcripción al LLM y
        devuelve la estimación con sus metadatos (la usa el endpoint FastAPI).
-    4. stream_estimation() hace la misma llamada en streaming y
-       entrega la estimación fragmento a fragmento (la usa Streamlit).
+    4. stream_estimation() hace la misma llamada en streaming: entrega la
+       estimación fragmento a fragmento y, al terminar, deja en un diccionario
+       las métricas de la llamada (modelo y tokens). La usa Streamlit.
 
 De momento solo se usa OpenAI (Chat Completions). El SDK de Anthropic está
-instalado para añadirlo como segundo proveedor en la Sesión 3 (wrappers).
+instalado para añadirlo como segundo proveedor con el wrapper de abstracción.
 """
 
 from collections.abc import Iterator
@@ -154,7 +155,7 @@ async def generate_estimation(transcription: str) -> dict:
     }
 
 
-def stream_estimation(transcription: str) -> Iterator[str]:
+def stream_estimation(transcription: str, metrics: dict) -> Iterator[str]:
     """Genera la estimación en streaming, fragmento a fragmento.
 
     Hace la misma llamada que generate_estimation() (mismo system prompt,
@@ -163,8 +164,19 @@ def stream_estimation(transcription: str) -> Iterator[str]:
     esperar a tenerla completa. La usa la interfaz de Streamlit con
     st.write_stream para mostrar la estimación mientras se escribe.
 
+    Con stream_options={"include_usage": True}, OpenAI añade al final un
+    fragmento extra sin texto (choices vacío) que trae el uso de tokens. De
+    ese fragmento salen las métricas que se guardan en `metrics`.
+
     Args:
         transcription: Transcripción de la reunión con el cliente.
+        metrics: Diccionario que la función rellena con las métricas de la
+            llamada. Al consumir el stream entero quedan las claves:
+            - model: modelo exacto que respondió (snapshot).
+            - input_tokens: tokens de entrada (system prompt + transcripción).
+            - output_tokens: tokens de salida (la estimación).
+            Mientras el stream no termina, sigue vacío. Se pasa vacío y se lee
+            después, porque el generador solo entrega texto.
 
     Yields:
         Cada fragmento de texto de la estimación, en Markdown, en el orden
@@ -191,12 +203,27 @@ def stream_estimation(transcription: str) -> Iterator[str]:
         ],
         # Activa el streaming: la llamada devuelve los fragmentos según llegan.
         stream=True,
+        # Pide el uso de tokens, que en streaming no se envía por defecto:
+        # llega en un último fragmento extra, sin texto.
+        stream_options={"include_usage": True},
     )
 
+    # Hay dos tipos de fragmento:
+    #   - De texto (choices con un elemento): traen un trozo de la estimación
+    #     en delta.content. Algunos vienen vacíos (None), así que solo se
+    #     entregan los que tienen texto.
+    #   - El último, de uso (choices vacío): no trae texto, sino el modelo y
+    #     los tokens. Se comprueba la lista antes de hacer [0] para no dar un
+    #     IndexError con este fragmento.
     for chunk in stream:
-        # Cada fragmento trae un trozo de texto en delta.content. El primero y
-        # el último pueden venir vacíos (None), así que solo se entregan los que
-        # tienen texto.
-        content = chunk.choices[0].delta.content
-        if content:
-            yield content
+        if chunk.choices:
+            content = chunk.choices[0].delta.content
+            if content:
+                yield content
+        else:
+            # Se escribe DENTRO del diccionario recibido (no se reasigna) para
+            # que quien llama vea las métricas al terminar. Mismas claves que el
+            # "usage" de generate_estimation().
+            metrics["model"] = chunk.model
+            metrics["input_tokens"] = chunk.usage.prompt_tokens
+            metrics["output_tokens"] = chunk.usage.completion_tokens
