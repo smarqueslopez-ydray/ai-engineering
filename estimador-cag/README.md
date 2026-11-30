@@ -1,6 +1,6 @@
 # Estimador CAG
 
-Servicio **FastAPI** que recibe la **transcripción de una reunión con un cliente** y devuelve una **estimación de un proyecto de software** generada por un LLM. Incluye una **interfaz de chat con Streamlit** que muestra la estimación mientras se escribe (*streaming*).
+Servicio **FastAPI** que recibe la **transcripción de una reunión con un cliente** y devuelve una **estimación de un proyecto de software** generada por un LLM. Incluye una **interfaz de chat con Streamlit** que muestra la estimación mientras se escribe (*streaming*), con un panel lateral que enseña el contexto CAG y las métricas de cada llamada.
 
 Usa arquitectura **CAG (Cache Augmented Generation)**: unos pocos ejemplos de estimaciones previas se inyectan directamente en el prompt de cada llamada. No hay base de datos, ni *retrieval*, ni persistencia.
 
@@ -24,7 +24,7 @@ Usa arquitectura **CAG (Cache Augmented Generation)**: unos pocos ejemplos de es
 |---|---|---|
 | 1 | Chat con historial y el mismo *system prompt* que el endpoint | ✅ |
 | 2 | Respuesta en *streaming* (token a token) | ✅ |
-| 3 | Panel lateral con el contexto CAG y métricas (opcional) | — |
+| 3 | Panel lateral con el contexto CAG y métricas (opcional) | ✅ |
 
 ## Puesta en marcha
 
@@ -110,6 +110,14 @@ uv run streamlit run streamlit_app.py
 
 Se abre en el navegador en **http://localhost:8501**. Pega una transcripción en la caja del chat: la estimación aparece escribiéndose en tiempo real. La conversación se mantiene en pantalla mientras dure la sesión del navegador. Para pararla, `Ctrl+C` en la terminal.
 
+**Panel lateral** (flecha `>` arriba a la izquierda si está plegado):
+
+| Desplegable | Qué muestra |
+|---|---|
+| System Prompt | El *system prompt* activo, el mismo que usa el endpoint (incluye los ejemplos) |
+| Ejemplo 1–5 | Cada estimación de referencia: resumen de la reunión y estimación |
+| Métricas | De la última llamada: modelo, tokens de entrada, tokens de salida y latencia (ms). Antes de la primera estimación, un aviso |
+
 - **No necesita el servidor FastAPI:** Streamlit llama al modelo directamente, reutilizando el servicio (`stream_estimation()` en `app/services/llm_service.py`).
 - **La primera vez**, Streamlit pide un correo en la terminal: es opcional, pulsa Enter.
 
@@ -144,11 +152,11 @@ Cada capa tiene una sola responsabilidad:
 |---|---|
 | `routers/` | Recibir la petición HTTP, validarla, delegar en el servicio y devolver la respuesta. No construye prompts ni llama al LLM |
 | `schemas/` | Contratos de datos de la API: qué se recibe y qué se devuelve. Validan la entrada y documentan Swagger |
-| `services/` | Construir el prompt con el contexto, llamar al proveedor y procesar la respuesta. Lo comparten la API y la interfaz de chat |
+| `services/` | Construir el prompt con el contexto, llamar al proveedor y procesar la respuesta (también las métricas en *streaming*). Lo comparten la API y la interfaz de chat |
 | `context/` | Datos de referencia que se inyectan en el prompt |
 | `main.py` | Crea la app FastAPI, registra los routers con el prefijo `/api/v1` y define `/health`. Solo "pegamento": sin lógica |
 | `config.py` | Configuración tipada y validada desde el entorno |
-| `streamlit_app.py` | Interfaz de chat: recoge la transcripción, la muestra y pinta la estimación en *streaming*. No construye prompts ni crea clientes: usa el servicio |
+| `streamlit_app.py` | Interfaz de chat: recoge la transcripción, la muestra, pinta la estimación en *streaming*, mide la latencia y muestra el panel lateral. No construye prompts ni crea clientes: usa el servicio |
 
 ## API
 
@@ -286,12 +294,21 @@ Al añadir o cambiar un ejemplo:
 - **Datos ficticios y anónimos**: no se usan nombres de clientes ni datos reales.
 
 ### Interfaz de chat (Sesión 3)
-- **Streamlit reutiliza el servicio**, no el endpoint: importa `stream_estimation()` de `llm_service.py`, como pide el enunciado ("reutilizar la lógica de llamada"). El *system prompt*, el cliente, el modelo y `max_tokens` son los mismos que los de la API, y la key se lee en un solo sitio.
+- **Streamlit reutiliza el servicio**, no el endpoint: importa `stream_estimation()` (y, para el panel, `build_system_prompt()` y `ESTIMATION_EXAMPLES`), como pide el enunciado ("reutilizar la lógica de llamada"). El *system prompt*, el cliente, el modelo y `max_tokens` son los mismos que los de la API, y la key se lee en un solo sitio.
 - **Función de *streaming* aparte** (`stream_estimation()`): es un generador con `stream=True` que entrega el texto de cada fragmento. `generate_estimation()` y el endpoint no cambian.
 - **`st.write_stream`** pinta los fragmentos según llegan y devuelve el texto completo, que es lo que se guarda en el historial (no el generador, que ya se ha consumido).
 - **Historial en `st.session_state`**: Streamlit vuelve a ejecutar el script en cada interacción, y `session_state` sobrevive a esas re-ejecuciones.
 - ***Single-turn***: el historial se **ve** en pantalla, pero al modelo solo llegan el *system prompt* y la última transcripción. Cada estimación es independiente (como en la API) y el coste no crece con la conversación.
 - **API key desde el `.env`** (con `get_settings()`), no con `st.secrets`: una sola fuente de configuración para la API y la interfaz.
+
+### Panel lateral (nivel 3)
+- **Contexto CAG en solo lectura:** el *system prompt* (`build_system_prompt()`) y los ejemplos de `ESTIMATION_EXAMPLES`, en desplegables cerrados. Se pintan en Markdown por legibilidad; el título de cada ejemplo sale de la numeración, sin tocar `examples.py`.
+- **Línea en blanco tras cada delimitador** de ejemplo en el prompt (`format_examples()`), para que en Markdown no se pegue al resumen. No cambia el número de tokens (medido con `tiktoken`: 2.340 en el *system prompt*).
+- **Tokens en *streaming*:** con `stream_options={"include_usage": True}`, OpenAI añade un último fragmento sin texto (`choices` vacío) con el uso. El bucle comprueba `choices` antes de hacer `[0]`.
+- **Métricas por un diccionario:** `stream_estimation(transcription, metrics)` rellena `metrics` (`model`, `input_tokens`, `output_tokens`, las mismas claves que el `usage` del endpoint), porque el generador solo entrega texto. Se escribe dentro del diccionario, sin reasignarlo.
+- **Latencia** con `time.perf_counter()` alrededor de `st.write_stream`: la llamada a OpenAI se hace al consumir el generador, así que incluye la espera y toda la generación. Se guarda en ms con un decimal (`latency_ms`).
+- **`st.session_state.last_metrics`, aparte del historial:** empieza en `None` y se sustituye en cada llamada. Los mensajes mantienen la forma exacta de la API (`role` y `content`), para no enviar claves que OpenAI no entiende si algún día se manda el historial.
+- **Métricas al final del script:** se vuelve a abrir `st.sidebar` después de procesar el mensaje, para mostrar las de la llamada recién terminada y no las de la anterior.
 
 ## Seguridad
 
@@ -321,7 +338,7 @@ Al añadir o cambiar un ejemplo:
 - **Un solo proveedor (OpenAI).** Elegir proveedor con `LLM_PROVIDER` y el *fallback* llegarán con el wrapper de abstracción (directo de la Sesión 3).
 - **Los errores de la API no se gestionan todavía**: se propagan a quien llama.
 - **El modelo puede fallar en las cuentas y no es determinista.** En la verificación, la misma transcripción dio 170 h en una llamada y, en otra, unas filas que sumaban 200 h con un total declarado de 250 h. Los costes por fila eran correctos, pero el total de horas y el porcentaje de gestión no. Se repite en la interfaz de chat (29/11): unas veces fallan las horas, otras el coste, y aparecen horas que no son múltiplo de 5 aunque el prompt lo pide. La mejora prevista es un **postprocesamiento** que recalcule los totales en el código, en vez de fiarse del modelo.
-- **Interfaz de chat:** antes del primer fragmento solo se ve el icono del asistente (lo que tarda el modelo en empezar a responder); no hay indicador de "pensando". El historial se pierde al recargar la página, y la interfaz no muestra el modelo, los tokens ni la latencia de cada llamada.
+- **Interfaz de chat:** antes del primer fragmento solo se ve el icono del asistente (lo que tarda el modelo en empezar a responder); no hay indicador de "pensando". El historial y las métricas se pierden al recargar la página, y el panel solo muestra las métricas de la última llamada (no las de cada estimación).
 - **Todo el contexto viaja en cada llamada (CAG).** Con más de unos 10 ejemplos, el rendimiento baja (más coste y menos atención del modelo) y lo adecuado sería pasar a **RAG**, que recupera solo los ejemplos más relevantes para cada transcripción.
 
 ## Convenciones
