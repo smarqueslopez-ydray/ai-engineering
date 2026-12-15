@@ -109,16 +109,21 @@ if submitted:
 
     # 2. POST al servicio. model_dump(mode="json") deja los enums como su valor
     #    ("mobile_app"), que es lo que espera la API. El timeout es largo porque
-    #    generar la estimación puede tardar bastante.
+    #    generar la estimación puede tardar bastante. El error se muestra fuera
+    #    del bloque del spinner: si st.stop() se llamara dentro, el spinner se
+    #    quedaría en pantalla junto al mensaje de error.
+    error = None
     with st.spinner("Generando la estimación..."):
         try:
             http_response = httpx.post(
                 API_URL, json=request.model_dump(mode="json"), timeout=120.0
             )
             http_response.raise_for_status()
-        except httpx.HTTPError as error:
-            st.error(f"No se pudo obtener la estimación: {error}")
-            st.stop()
+        except httpx.HTTPError as exc:
+            error = exc
+    if error:
+        st.error(f"No se pudo obtener la estimación: {error}")
+        st.stop()
 
     # 3. La respuesta también se valida con su schema antes de pintarla.
     response = EstimationResponse.model_validate(http_response.json())

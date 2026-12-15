@@ -87,8 +87,10 @@ Si sale un `ValidationError`, consulta [Problemas frecuentes](#problemas-frecuen
 Desde la carpeta `estimador-cag/`, **no desde la raíz del repositorio**:
 
 ```bash
-uv run uvicorn app.main:app --reload
+uv run uvicorn app.main:app --reload --reload-dir app
 ```
+
+`--reload` reinicia el servidor cuando cambia el código, y `--reload-dir app` limita esa vigilancia a `app/`. Sin ella, uvicorn vigila también `.venv/` y puede reiniciarse solo cuando `uv` o el antivirus tocan las librerías (ver [Problemas frecuentes](#problemas-frecuentes)).
 
 Cuando aparezca `Application startup complete.`, el servicio está en `http://127.0.0.1:8000`:
 
@@ -319,6 +321,7 @@ Bloques condicionales de `system.j2`:
 | `ModuleNotFoundError: No module named 'app'` | Se ha arrancado desde la raíz del repositorio (`ai-engineering/`) | Entra en `estimador-cag/` y vuelve a arrancar |
 | `404 Not Found` en `http://127.0.0.1:8000/` | La API no tiene endpoint en `/` | Usa `/docs`, `/health` o `/api/v1/estimate` |
 | El formulario dice "No se pudo obtener la estimación: ... connection" (o `WinError 10061`) | La API no está arrancada | Arranca uvicorn en otra terminal |
+| Al arrancar, uvicorn se reinicia solo ("WatchFiles detected changes in '.venv\...'") y muestra un *traceback* con `KeyboardInterrupt` o `EOFError` | `--reload` sin `--reload-dir` vigila también `.venv/`, y `uv` o el antivirus han tocado librerías | Es inofensivo (al final arranca), pero se evita arrancando con `--reload --reload-dir app` |
 | `/health` responde algo distinto de `{"status": "healthy"}`, o uvicorn no arranca | Otra aplicación ocupa el puerto 8000 | Arranca con `--port 8001` y el formulario con `ESTIMATOR_API_URL=http://127.0.0.1:8001/api/v1/estimate` |
 | `400 There was an error parsing the body` con `curl` | Tildes o eñes escritas en `-d '...'` desde Git Bash | Usa un archivo UTF-8 con `--data-binary @archivo.json`, Swagger o el formulario |
 | `422 Unprocessable Entity` | Falta un campo, la descripción no tiene 20–2000 caracteres o un valor no está en su lista | Revisa el cuerpo de la petición (ver [API](#api)) |

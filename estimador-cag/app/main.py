@@ -6,7 +6,7 @@ from app.routers import estimations
 
 app = FastAPI(
     title="Estimador CAG",
-    description="Estimación de proyectos de software a partir de transcripciones de reuniones, con arquitectura CAG",
+    description="Estimación de proyectos de software a partir de su descripción y unos parámetros tipados, con prompts versionados y arquitectura CAG",
     version="0.1.0",
 )
 
