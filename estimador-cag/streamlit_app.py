@@ -1,139 +1,126 @@
-"""Interfaz de chat del estimador CAG con Streamlit (ejercicio de la Sesión 3).
+"""Formulario del estimador con Streamlit (ejercicio de la Sesión 4).
 
-Permite pegar la transcripción de una reunión y ver la estimación generada por
-el LLM, escribiéndose en tiempo real, sin usar curl, Postman ni Swagger.
+Sustituye la interfaz de chat de la Sesión 3 por un formulario con parámetros
+tipados: el usuario ya no escribe un prompt, solo describe el proyecto y elige
+tipo, nivel de detalle y formato. El prompt lo compone el servicio IA con sus
+plantillas.
 
-Flujo de cada mensaje:
-    1. El usuario pega una transcripción en la caja del chat.
-    2. Se guarda en el historial y se muestra en pantalla.
-    3. stream_estimation() llama al modelo con el mismo system prompt que el
-       endpoint CAG y solo esa transcripción (single-turn), en streaming.
-    4. st.write_stream muestra la estimación fragmento a fragmento y, al
-       terminar, el texto completo se guarda en el historial.
+Flujo de cada envío:
+    1. El usuario rellena el formulario y pulsa "Generar estimación".
+    2. Con esos valores se construye un EstimationRequest: Pydantic valida en el
+       cliente antes de enviar nada (por ejemplo, la longitud de la descripción).
+    3. Se hace POST al endpoint del servicio con ese JSON.
+    4. Se muestra el texto de la respuesta y la versión del prompt usada.
 
-Panel lateral (nivel 3): muestra el contexto CAG que usa el modelo, en solo
-lectura (el system prompt activo y las estimaciones de referencia, con el
-resumen de la reunión y la estimación de cada ejemplo), y las métricas de la
-última llamada: modelo, tokens de entrada, tokens de salida y latencia.
-
-Reutiliza la lógica de app/services/llm_service.py: stream_estimation() usa el
-mismo system prompt, cliente, modelo y límite de salida que el endpoint, y el
-panel muestra ese mismo system prompt (build_system_prompt) y los ejemplos de
-app/context/examples.py. La API key sale del .env (nunca del código), así que
-hay que ejecutarlo desde la carpeta estimador-cag/:
+Streamlit ya no llama al modelo: es un cliente HTTP del servicio FastAPI, que
+tiene que estar arrancado. Desde la carpeta estimador-cag/, en dos terminales:
+    uv run uvicorn app.main:app --reload
     uv run streamlit run streamlit_app.py
 
 Note:
-    Streamlit vuelve a ejecutar este script de arriba abajo en cada
-    interacción. Por eso el historial se guarda en st.session_state, que
-    sobrevive a esas re-ejecuciones.
+    Dentro de st.form, cambiar un widget no vuelve a ejecutar el script: solo
+    se ejecuta al pulsar el botón de envío, con todos los valores a la vez.
 """
 
-import time
+import os
 
+import httpx
 import streamlit as st
+from pydantic import ValidationError
 
-from app.context.examples import ESTIMATION_EXAMPLES
-from app.services.llm_service import build_system_prompt, stream_estimation
-
-# --- Página ----------------------------------------------------------------------
-# set_page_config tiene que ser la primera llamada a Streamlit del script.
-st.set_page_config(page_title="Estimador CAG", page_icon="📊", layout="wide")
-st.title("Estimador CAG")
-st.caption(
-    "Estimación de proyectos de software a partir de transcripciones de reuniones, con arquitectura CAG"
+from app.schemas.estimation import (
+    DetailLevel,
+    EstimationRequest,
+    EstimationResponse,
+    OutputFormat,
+    ProjectType,
 )
 
-# --- Panel lateral: contexto CAG (nivel 3) -------------------------------------
-# Muestra, en solo lectura, la información que recibe el modelo en cada llamada.
-# Cada bloque va en un desplegable cerrado para que el panel no sea eterno.
-with st.sidebar:
-    # El system prompt activo: el mismo que usan el endpoint y el chat. Ya
-    # incluye los ejemplos de abajo, porque es lo que se envía al modelo.
-    with st.expander(label="System Prompt", expanded=False):
-        system_prompt = build_system_prompt()
-        # Se pinta en Markdown por legibilidad; no se puede editar.
-        st.markdown(system_prompt)
+# URL del endpoint. Se puede cambiar con la variable de entorno ESTIMATOR_API_URL
+# (por ejemplo, si el servicio corre en otro puerto o en otra máquina).
+API_URL = os.getenv("ESTIMATOR_API_URL", "http://localhost:8000/api/v1/estimate")
 
-    # El contexto estático inyectado: cada estimación de referencia con las dos
-    # partes que format_examples() mete en el prompt. El título sale de la
-    # numeración, así que examples.py no necesita cambios.
-    for number, example in enumerate(ESTIMATION_EXAMPLES, start=1):
-        with st.expander(label=f"Ejemplo {number}", expanded=False):
-            st.markdown("**Resumen de la reunión**")
-            st.caption(example["meeting_summary"])
-            st.markdown(example["estimation"])
+# Textos que ve el usuario para cada valor de los enums. El valor que viaja a la
+# API sigue siendo el del enum (en inglés), por ejemplo "mobile_app".
+PROJECT_TYPE_LABELS = {
+    ProjectType.MOBILE_APP: "App móvil",
+    ProjectType.WEB_SAAS: "Web / SaaS",
+    ProjectType.INTERNAL_TOOL: "Herramienta interna",
+    ProjectType.DATA_PIPELINE: "Pipeline de datos",
+}
+DETAIL_LEVEL_LABELS = {
+    DetailLevel.SUMMARY: "Resumen",
+    DetailLevel.MEDIUM: "Medio",
+    DetailLevel.DETAILED: "Detallado",
+}
+OUTPUT_FORMAT_LABELS = {
+    OutputFormat.PHASES_TABLE: "Tabla por fases",
+    OutputFormat.LINE_ITEMS: "Partidas",
+    OutputFormat.NARRATIVE: "Narrativa",
+}
 
-# --- Historial de la conversación ----------------------------------------------
-# Se crea solo la primera vez: si se creara en cada re-ejecución, se borraría.
-# Cada mensaje tiene la misma forma que los de la API: {"role", "content"}.
-if "messages" not in st.session_state:
-    st.session_state.messages = []
+# --- Página ----------------------------------------------------------------------
+st.set_page_config(page_title="Estimador", page_icon="📊")
+st.title("Estimador de proyectos")
+st.caption("Describe el proyecto, elige cómo quieres la estimación y genera.")
 
-# Métricas de la última llamada (nivel 3). Empieza en None: todavía no hay
-# ninguna estimación. Se sustituye entera tras cada llamada.
-if "last_metrics" not in st.session_state:
-    st.session_state.last_metrics = None
+# --- Formulario ------------------------------------------------------------------
+with st.form("estimation_form"):
+    description = st.text_area(
+        "Descripción del proyecto",
+        placeholder="Qué hay que construir, para quién, funcionalidades clave...",
+        max_chars=2000,
+        height=200,
+    )
+    # Los widgets reciben directamente los miembros del enum; format_func solo
+    # cambia el texto que se ve.
+    project_type = st.selectbox(
+        "Tipo de proyecto",
+        options=list(ProjectType),
+        format_func=PROJECT_TYPE_LABELS.get,
+    )
+    detail_level = st.radio(
+        "Nivel de detalle",
+        options=list(DetailLevel),
+        index=1,
+        format_func=DETAIL_LEVEL_LABELS.get,
+        horizontal=True,
+    )
+    output_format = st.selectbox(
+        "Formato de salida",
+        options=list(OutputFormat),
+        format_func=OUTPUT_FORMAT_LABELS.get,
+    )
+    submitted = st.form_submit_button("Generar estimación", type="primary")
 
-# Pinta los mensajes anteriores, cada uno con el avatar de su rol.
-for message in st.session_state.messages:
-    with st.chat_message(message["role"]):
-        st.markdown(message["content"])
-
-# --- Nuevo mensaje ---------------------------------------------------------------
-# chat_input devuelve el texto enviado, o None si todavía no se ha enviado nada.
-if transcription := st.chat_input("Escribe tu transcripción"):
-    # Se guarda y se pinta ya: el bucle del historial se ejecutó antes de que
-    # llegara este mensaje.
-    st.session_state.messages.append({"role": "user", "content": transcription})
-    with st.chat_message("user"):
-        st.markdown(transcription)
-
-    # Nivel 2: la estimación se muestra en streaming, mientras el modelo la escribe.
-    with st.chat_message("assistant"):
-        # stream_estimation() hace la llamada single-turn, igual que el endpoint:
-        # al modelo solo llegan el system prompt y la última transcripción, no
-        # todo el historial de la pantalla. Devuelve un generador de fragmentos.
-        # Nivel 3: metrics se pasa vacío y stream_estimation() lo rellena con el
-        # modelo y los tokens cuando llega el último fragmento, así que solo
-        # tiene datos después de st.write_stream (cuando el stream termina).
-        metrics = {}
-        stream = stream_estimation(transcription, metrics)
-        # st.write_stream pinta cada fragmento según llega (en Markdown, con
-        # tablas y títulos) y, al terminar, devuelve el texto completo.
-        # El tiempo se mide alrededor de st.write_stream porque la llamada a
-        # OpenAI se hace al pedir el primer fragmento (es un generador): incluye
-        # la espera al modelo y toda la generación.
-        start = time.perf_counter()
-        estimation = st.write_stream(stream)
-        end = time.perf_counter()
-        metrics["latency_ms"] = round((end - start) * 1000, 1)
-
-    # Se guarda el texto completo, no el generador: el generador ya se ha
-    # consumido y no se podría volver a pintar en la siguiente re-ejecución.
-    st.session_state.messages.append({"role": "assistant", "content": estimation})
-    # Las métricas van aparte, en session_state, para que sobrevivan a las
-    # re-ejecuciones y no ensucien los mensajes (que tienen la forma de la API).
-    st.session_state.last_metrics = metrics
-
-# --- Panel lateral: métricas de la última llamada (nivel 3) --------------------
-# Va al final del script a propósito: así se pinta después de procesar el mensaje
-# nuevo y muestra las métricas de la llamada que acaba de terminar, no las de la
-# anterior. Se vuelve a abrir st.sidebar y lo de aquí se añade al panel.
-with st.sidebar, st.expander(label="Métricas", expanded=True):
-    if not st.session_state.last_metrics:
-        # Antes de la primera estimación (last_metrics es None) no hay datos.
-        st.caption("Aparecerán al generar la primera estimación.")
-    else:
-        st.metric(label="Modelo", value=st.session_state.last_metrics["model"])
-        st.metric(
-            label="Tokens de entrada",
-            value=st.session_state.last_metrics["input_tokens"],
+# --- Envío -----------------------------------------------------------------------
+if submitted:
+    # 1. Validación en el cliente con el mismo schema que usa el servicio.
+    try:
+        request = EstimationRequest(
+            description=description,
+            project_type=project_type,
+            detail_level=detail_level,
+            output_format=output_format,
         )
-        st.metric(
-            label="Tokens de salida",
-            value=st.session_state.last_metrics["output_tokens"],
-        )
-        st.metric(
-            label="Latencia (ms)", value=st.session_state.last_metrics["latency_ms"]
-        )
+    except ValidationError:
+        st.error("La descripción debe tener entre 20 y 2000 caracteres.")
+        st.stop()
+
+    # 2. POST al servicio. model_dump(mode="json") deja los enums como su valor
+    #    ("mobile_app"), que es lo que espera la API. El timeout es largo porque
+    #    generar la estimación puede tardar bastante.
+    with st.spinner("Generando la estimación..."):
+        try:
+            http_response = httpx.post(
+                API_URL, json=request.model_dump(mode="json"), timeout=120.0
+            )
+            http_response.raise_for_status()
+        except httpx.HTTPError as error:
+            st.error(f"No se pudo obtener la estimación: {error}")
+            st.stop()
+
+    # 3. La respuesta también se valida con su schema antes de pintarla.
+    response = EstimationResponse.model_validate(http_response.json())
+    st.markdown(response.text)
+    st.caption(f"Versión del prompt: {response.prompt_version}")
