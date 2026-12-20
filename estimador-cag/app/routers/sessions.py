@@ -6,8 +6,14 @@ escribe las rutas sin prefijo).
 
 from typing import Annotated
 
-from fastapi import APIRouter, Form, HTTPException, status
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 
+from app.attachments import (
+    UnreadableAttachmentError,
+    UnsupportedAttachmentError,
+    build_transcript,
+    extract_text,
+)
 from app.schemas.estimation import (
     TRANSCRIPT_MAX_LENGTH,
     TRANSCRIPT_MIN_LENGTH,
@@ -52,26 +58,34 @@ async def estimate(
     project_type: Annotated[ProjectType, Form()],
     detail_level: Annotated[DetailLevel, Form()],
     output_format: Annotated[OutputFormat, Form()],
+    attachments: Annotated[
+        list[UploadFile] | None,
+        File(description="Adjuntos opcionales: PDF (.pdf) o Word (.docx)"),
+    ] = None,
 ) -> SessionEstimationResponse:
     """Estima un turno de la conversación de una sesión.
 
-    Recibe multipart/form-data (o application/x-www-form-urlencoded): la
-    transcripción y los parámetros tipados en cada turno. El historial y la
-    metadata se actualizan solos.
+    Recibe multipart/form-data: la transcripción y los parámetros tipados en
+    cada turno, y adjuntos opcionales. El texto de los adjuntos se extrae en
+    el servicio (camino B) y se concatena a la transcripción. El historial y
+    la metadata se actualizan solos.
 
     Args:
         session_id: Sesión creada con POST /api/v1/sessions.
-        transcript: Mensaje del cliente, de 20 a 20 000 caracteres.
+        transcript: Mensaje del cliente, de 20 a 20 000 caracteres (el texto
+            de los adjuntos no cuenta para ese límite).
         project_type: Tipo de proyecto.
         detail_level: Nivel de detalle de la estimación.
         output_format: Formato de la respuesta.
+        attachments: Archivos PDF o Word que enriquecen la transcripción.
 
     Returns:
         La estimación, la versión del prompt, el session_id y la metadata del
         proyecto tras este turno.
 
     Raises:
-        HTTPException: 404 si la sesión no existe.
+        HTTPException: 404 si la sesión no existe, 415 si un adjunto no es de
+            un tipo admitido y 422 si de un adjunto no se puede sacar texto.
     """
     session = get_session(session_id)
     if session is None:
@@ -83,8 +97,28 @@ async def estimate(
                 "con POST /api/v1/sessions."
             ),
         )
+    # Primero se extraen todos los adjuntos: si uno falla, no se gasta ninguna
+    # llamada al LLM ni se toca el historial.
+    extracted = []
+    for upload in attachments or []:
+        filename = upload.filename or "adjunto"
+        try:
+            extracted.append((filename, extract_text(filename, await upload.read())))
+        except UnsupportedAttachmentError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(exc)
+            ) from exc
+        except UnreadableAttachmentError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
+
     text = await estimate_turn(
-        session, transcript, project_type, detail_level, output_format
+        session,
+        build_transcript(transcript, extracted),
+        project_type,
+        detail_level,
+        output_format,
     )
     return SessionEstimationResponse(
         text=text,
