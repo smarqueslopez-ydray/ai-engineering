@@ -35,3 +35,10 @@ convention = "google"
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.pytest.ini_options]
+# Los tests marcados con "llm" llaman al modelo real (cuestan dinero y
+# necesitan la API key): no se ejecutan por defecto. Para lanzarlos:
+#   uv run pytest -m llm
+markers = ["llm: llama al LLM real (no se ejecuta por defecto)"]
+addopts = '-m "not llm"'
