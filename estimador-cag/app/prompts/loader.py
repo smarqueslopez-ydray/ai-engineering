@@ -11,7 +11,13 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from app.context.examples import HOURLY_RATES
-from app.schemas.estimation import EstimationRequest
+from app.schemas.estimation import (
+    DetailLevel,
+    EstimationRequest,
+    OutputFormat,
+    ProjectType,
+)
+from app.sessions import ProjectMetadata
 
 # Carpeta raíz de las plantillas (la de este archivo). Las rutas de las
 # plantillas, incluidas las de {% include %}, son relativas a ella.
@@ -61,6 +67,117 @@ def render_estimation_prompt(
         "hourly_rates": HOURLY_RATES,
     }
     template_dir = f"estimation/{version}"
+    system = env.get_template(f"{template_dir}/system.j2").render(context)
+    user = env.get_template(f"{template_dir}/user.j2").render(context)
+    return system, user
+
+
+# --- Sesiones (Sesión 5) -----------------------------------------------------
+# Etiquetas con las que cada campo de ProjectMetadata aparece en el prompt.
+METADATA_LABELS = {
+    "project_name": "Nombre del proyecto",
+    "assumed_team_size": "Tamaño del equipo (personas)",
+    "mentioned_technologies": "Tecnologías mencionadas",
+    "agreed_scope": "Alcance acordado",
+}
+
+
+def metadata_facts(metadata: ProjectMetadata) -> list[tuple[str, str]]:
+    """Convierte la metadata en pares (etiqueta, valor) para el prompt.
+
+    Solo incluye los campos con valor. Con la metadata vacía devuelve una
+    lista vacía, que la plantilla muestra como "Sin datos todavía". Se pasa
+    así, y no el objeto, porque un objeto Pydantic siempre es verdadero en un
+    {% if %} aunque no tenga datos, y con StrictUndefined preguntar por una
+    clave que no existe da error.
+
+    Args:
+        metadata: Metadata actual de la sesión.
+
+    Returns:
+        Lista de pares (etiqueta, valor en texto), en el orden de los campos.
+    """
+    facts = []
+    for field, label in METADATA_LABELS.items():
+        value = getattr(metadata, field)
+        if value is None or value == "" or value == []:
+            continue
+        if isinstance(value, list):
+            value = ", ".join(value)
+        facts.append((label, str(value)))
+    return facts
+
+
+def render_session_prompt(
+    transcript: str,
+    project_type: ProjectType,
+    detail_level: DetailLevel,
+    output_format: OutputFormat,
+    metadata: ProjectMetadata,
+    version: str = "v2",
+) -> tuple[str, str]:
+    """Renderiza el prompt de estimación de un turno de sesión.
+
+    El system lleva el bloque <project_metadata> con la metadata actual (se
+    regenera en cada turno) y el user, la transcripción del turno.
+
+    Args:
+        transcript: Mensaje del cliente en este turno (con los adjuntos ya
+            extraídos, si los hay).
+        project_type: Tipo de proyecto.
+        detail_level: Nivel de detalle de la estimación.
+        output_format: Formato de la respuesta.
+        metadata: Metadata actual de la sesión.
+        version: Carpeta de la versión de las plantillas.
+
+    Returns:
+        Tupla (system, user) con los dos mensajes renderizados.
+
+    Raises:
+        jinja2.TemplateNotFound: Si no existe esa versión de las plantillas.
+        jinja2.UndefinedError: Si una plantilla usa una variable que no se le
+            pasa (StrictUndefined).
+    """
+    context = {
+        "transcript": transcript,
+        "project_type": project_type.value,
+        "detail_level": detail_level.value,
+        "output_format": output_format.value,
+        "hourly_rates": HOURLY_RATES,
+        "project_facts": metadata_facts(metadata),
+    }
+    template_dir = f"estimation/{version}"
+    system = env.get_template(f"{template_dir}/system.j2").render(context)
+    user = env.get_template(f"{template_dir}/user.j2").render(context)
+    return system, user
+
+
+def render_metadata_extraction_prompt(
+    current: ProjectMetadata,
+    user_message: str,
+    assistant_message: str,
+    version: str = "v1",
+) -> tuple[str, str]:
+    """Renderiza el prompt del extractor de metadata.
+
+    El extractor recibe siempre la metadata que ya se conocía, para que
+    devuelva la completa y no pierda lo dicho en turnos anteriores.
+
+    Args:
+        current: Metadata conocida antes de este turno.
+        user_message: Mensaje del cliente en el último turno.
+        assistant_message: Respuesta del modelo en el último turno.
+        version: Carpeta de la versión de las plantillas.
+
+    Returns:
+        Tupla (system, user) con los dos mensajes renderizados.
+    """
+    context = {
+        "current_metadata": current.model_dump_json(indent=2),
+        "user_message": user_message,
+        "assistant_message": assistant_message,
+    }
+    template_dir = f"metadata_extraction/{version}"
     system = env.get_template(f"{template_dir}/system.j2").render(context)
     user = env.get_template(f"{template_dir}/user.j2").render(context)
     return system, user

@@ -4,14 +4,22 @@ Es la única pieza que habla con el proveedor (hace el papel del "wrapper" de
 la Sesión 3). No compone prompts: los recibe ya renderizados desde las
 plantillas (app/prompts/loader.py), como una lista de mensajes: system y user
 en la estimación sin estado, y system más el historial en las sesiones.
+Para respuestas estructuradas (el extractor de metadata) está
+complete_structured, con Structured Outputs.
 
 De momento solo se usa OpenAI (Chat Completions). El SDK de Anthropic está
 instalado para añadirlo como segundo proveedor más adelante.
 """
 
+from typing import TypeVar
+
 from openai import OpenAI
+from pydantic import BaseModel
 
 from app.config import get_settings
+
+# Tipo del modelo Pydantic que devuelve complete_structured.
+ModelT = TypeVar("ModelT", bound=BaseModel)
 
 # --- Cliente y configuración --------------------------------------------------
 # Se crean una sola vez, al cargar el módulo, y se reutilizan en cada petición.
@@ -84,3 +92,39 @@ async def generate_estimation(system_prompt: str, user_prompt: str) -> str:
             {"role": "user", "content": user_prompt},
         ]
     )
+
+
+async def complete_structured(
+    messages: list[dict[str, str]], response_model: type[ModelT]
+) -> ModelT:
+    """Envía los mensajes y devuelve la respuesta como un modelo Pydantic.
+
+    Usa Structured Outputs de OpenAI: el SDK convierte response_model en un
+    JSON Schema estricto, el modelo responde ajustándose a él y el SDK valida
+    el JSON y construye el objeto. Lo usa el extractor de metadata.
+
+    Args:
+        messages: Mensajes en el formato de Chat Completions (system primero).
+        response_model: Clase Pydantic con la forma de la respuesta.
+
+    Returns:
+        Una instancia de response_model con los datos de la respuesta.
+
+    Raises:
+        ValueError: Si el modelo no devuelve datos estructurados (por ejemplo,
+            porque se niega a responder).
+        openai.APIError: Si la llamada a OpenAI falla (ver complete_chat).
+    """
+    response = client.chat.completions.parse(
+        model=settings.LLM_MODEL,
+        # La metadata es corta: no hace falta el límite de la estimación.
+        max_tokens=1000,
+        messages=messages,
+        response_format=response_model,
+    )
+    message = response.choices[0].message
+    if message.parsed is None:
+        raise ValueError(
+            f"El modelo no devolvió datos estructurados: {message.refusal}"
+        )
+    return message.parsed
