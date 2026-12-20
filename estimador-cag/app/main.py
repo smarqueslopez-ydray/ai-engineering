@@ -2,15 +2,16 @@
 
 from fastapi import FastAPI
 
-from app.routers import estimations
+from app.routers import estimations, sessions
 
 app = FastAPI(
     title="Estimador CAG",
-    description="Estimación de proyectos de software a partir de su descripción y unos parámetros tipados, con prompts versionados y arquitectura CAG",
+    description="Estimación de proyectos de software a partir de su descripción y unos parámetros tipados, con prompts versionados y arquitectura CAG. Incluye sesiones de conversación con memoria (historial con ventana deslizante y metadata del proyecto)",
     version="0.1.0",
 )
 
 app.include_router(estimations.router, prefix="/api/v1")
+app.include_router(sessions.router, prefix="/api/v1")
 
 
 @app.get("/health")

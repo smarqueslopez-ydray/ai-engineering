@@ -10,6 +10,8 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
+from app.sessions import ProjectMetadata
+
 
 class ProjectType(str, Enum):
     """Tipo de proyecto que se quiere estimar."""
@@ -70,3 +72,40 @@ class EstimationResponse(BaseModel):
 
     text: str
     prompt_version: str
+
+
+# --- Sesiones (Sesión 5) -----------------------------------------------------
+# Límites del campo transcript del endpoint de sesión. Más amplio que
+# description (20-2000): una transcripción de una reunión de 15-20 minutos
+# ronda los 20 000 caracteres (unos 5000 tokens). El resto del contexto
+# (historial) lo acota la ventana de MAX_TURNS.
+TRANSCRIPT_MIN_LENGTH = 20
+TRANSCRIPT_MAX_LENGTH = 20_000
+
+
+class SessionCreatedResponse(BaseModel):
+    """Respuesta de POST /api/v1/sessions.
+
+    Attributes:
+        session_id: Identificador (UUID v4) de la sesión nueva. El cliente lo
+            manda en cada petición posterior.
+    """
+
+    session_id: str
+
+
+class SessionEstimationResponse(EstimationResponse):
+    """Respuesta de un turno de sesión.
+
+    Hereda de EstimationResponse, así que respeta el schema existente (text y
+    prompt_version) y le añade lo que necesita el cliente de una
+    conversación.
+
+    Attributes:
+        session_id: Sesión a la que pertenece el turno.
+        project_metadata: Metadata del proyecto tras este turno, para mostrarla
+            en el cliente.
+    """
+
+    session_id: str
+    project_metadata: ProjectMetadata
