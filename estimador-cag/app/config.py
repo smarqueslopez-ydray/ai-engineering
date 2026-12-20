@@ -7,6 +7,7 @@ arrancar (fail fast) en lugar de fallar en la primera petición.
 
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -26,6 +27,9 @@ class Settings(BaseSettings):
         LLM_MODEL: Identificador del modelo que se envía al SDK del proveedor.
         APP_ENV: Entorno de ejecución (development, production...).
         LOG_LEVEL: Nivel de logging (DEBUG, INFO, WARNING, ERROR).
+        MAX_TURNS: Turnos que se envían al LLM en cada llamada de una sesión,
+            contando el nuevo (un turno es un par user + assistant). Con 6, van
+            los 5 últimos turnos guardados más la pregunta nueva.
     """
 
     # Ruta relativa a la carpeta desde la que se arranca la app (estimador-cag/).
@@ -42,6 +46,10 @@ class Settings(BaseSettings):
     # --- Aplicación ---------------------------------------------------------
     APP_ENV: str = "development"
     LOG_LEVEL: str = "DEBUG"
+
+    # --- Sesiones (Sesión 5) ------------------------------------------------
+    # ge=1: con 0 turnos no cabría ni la pregunta nueva.
+    MAX_TURNS: int = Field(default=6, ge=1)
 
 
 @lru_cache
